@@ -266,6 +266,7 @@ export default function HomePage() {
               {searchResponse?.material_id != null && (
                 <OutreachPanel
                   materialId={searchResponse.material_id}
+                  materialName={searchResponse.material_name ?? parsedQuery.material_category}
                   quantity={parsedQuery.quantity}
                   location={parsedQuery.location}
                   deadlineDescription={parsedQuery.deadline_description}

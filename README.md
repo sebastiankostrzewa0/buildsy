@@ -85,9 +85,9 @@ automatycznie włącza się fallback oparty o dopasowanie słów kluczowych z
 `materials.keywords`. Interfejs pokazuje wtedy plakietkę „Tryb fallback (bez
 Claude API)" przy wynikach.
 
-## Prototyp: dopasowanie semantyczne + agent outreach
+## Prototyp: dopasowanie semantyczne + agent outreach + mapowanie dostawców
 
-Dwie rzeczy dodane ponad bazowy MVP, myślane pod dalszą rozbudowę (nie
+Trzy rzeczy dodane ponad bazowy MVP, myślane pod dalszą rozbudowę (nie
 produkcyjne):
 
 **Dopasowanie semantyczne materiałów.** `materials.embedding` (pgvector,
@@ -110,6 +110,22 @@ prawdziwych e-maili ani SMS-ów** — nie ma jeszcze integracji z realnym
 kanałem (patrz `src/lib/outreach.ts`, `OutreachChannel` do zaimplementowania
 osobno dla e-mail/WhatsApp). Każde zapytanie i symulowana odpowiedź są
 logowane w tabeli `outreach_messages` do audytu.
+
+**Mapowanie dostawców (`/api/discover-suppliers`).** Przycisk „Mapuj
+hurtownie w pobliżu" w panelu agenta — szuka REALNYCH hurtowni w okolicy
+podanej lokalizacji przez wbudowane w Claude API wyszukiwanie w sieci
+(`web_search_20250305`, z `user_location` ustawionym na podane miasto).
+Wymaga: `ANTHROPIC_API_KEY` **oraz** włączonego web search dla organizacji w
+[Anthropic Console](https://console.anthropic.com) (ustawienie
+administratora — samym kluczem API się tego nie włączy). Bez tego panel
+pokazuje czytelny komunikat i pozwala dodać dostawcę ręcznie, tak jak wcześniej.
+Znalezionych kandydatów trzeba zweryfikować przed wysłaniem zapytania —
+model czasem się myli, mimo że korzysta z realnych wyników wyszukiwania.
+Koszt: ok. $10 za 1000 wyszukiwań + tokeny, więc wywoływane tylko na klik
+użytkownika, nigdy automatycznie. Nie mieliśmy w tym środowisku klucza z
+włączonym web search, więc ta ścieżka jest zweryfikowana przez
+code review i strukturę odpowiedzi API, nie przez żywe wywołanie — przy
+pierwszym realnym teście sprawdź dokładnie format błędów.
 
 ## Struktura
 

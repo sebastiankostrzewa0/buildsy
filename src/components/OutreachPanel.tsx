@@ -3,9 +3,19 @@
 import { useState } from "react";
 
 type Stage = "idle" | "drafting" | "waiting" | "done" | "error";
+type DiscoverStage = "idle" | "searching" | "done" | "error";
+
+interface DiscoveredSupplier {
+  name: string;
+  city: string | null;
+  phone: string | null;
+  website: string | null;
+  sourceUrl: string | null;
+}
 
 export default function OutreachPanel({
   materialId,
+  materialName,
   quantity,
   location,
   deadlineDescription,
@@ -13,6 +23,7 @@ export default function OutreachPanel({
   onOfferCreated,
 }: {
   materialId: number;
+  materialName: string;
   quantity: number | null;
   location: string | null;
   deadlineDescription: string | null;
@@ -27,7 +38,44 @@ export default function OutreachPanel({
   const [reply, setReply] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const [discoverLocation, setDiscoverLocation] = useState(location ?? "");
+  const [discoverStage, setDiscoverStage] = useState<DiscoverStage>("idle");
+  const [discovered, setDiscovered] = useState<DiscoveredSupplier[]>([]);
+  const [discoverError, setDiscoverError] = useState<string | null>(null);
+
   const isBusy = stage === "drafting" || stage === "waiting";
+
+  async function handleDiscover() {
+    if (!discoverLocation.trim() || discoverStage === "searching") return;
+    setDiscoverStage("searching");
+    setDiscoverError(null);
+    setDiscovered([]);
+
+    try {
+      const res = await fetch("/api/discover-suppliers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          material_name: materialName,
+          location: discoverLocation.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error ?? "Błąd wyszukiwania.");
+
+      setDiscovered(data.suppliers ?? []);
+      setDiscoverError(data.error ?? null);
+      setDiscoverStage("done");
+    } catch (err) {
+      setDiscoverError(err instanceof Error ? err.message : "Nie udało się wyszukać dostawców.");
+      setDiscoverStage("error");
+    }
+  }
+
+  function useDiscovered(candidate: DiscoveredSupplier) {
+    setName(candidate.name);
+    setContact(candidate.phone || candidate.website || "");
+  }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -85,47 +133,111 @@ export default function OutreachPanel({
       </button>
 
       {open && (
-        <div className="mt-3">
-          <p className="text-xs text-navy/60 mb-3">
-            Prototyp: agent szkicuje zapytanie przez AI i{" "}
-            <strong>symuluje</strong> odpowiedź dostawcy (nie wysyła
-            prawdziwego e-maila) — tak powstaje nowa, porównywalna oferta.
-          </p>
+        <div className="mt-3 space-y-4">
+          {/* --- Mapowanie dostawców przez web search --- */}
+          <div className="border border-navy/15 rounded-sm p-3 bg-white/40">
+            <p className="text-xs uppercase text-navy/50 font-mono-data mb-2">
+              1. Mapuj hurtownie w pobliżu (wyszukiwanie w sieci)
+            </p>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                value={discoverLocation}
+                onChange={(e) => setDiscoverLocation(e.target.value)}
+                placeholder="Miasto / okolica"
+                disabled={discoverStage === "searching"}
+                className="flex-1 px-3 py-2 rounded-sm border border-navy/20 bg-white text-navy text-sm"
+              />
+              <button
+                type="button"
+                onClick={handleDiscover}
+                disabled={discoverStage === "searching" || !discoverLocation.trim()}
+                className="btn-signal px-4 py-2 rounded-sm text-sm whitespace-nowrap"
+              >
+                {discoverStage === "searching" ? "Szukam w sieci…" : "Mapuj hurtownie"}
+              </button>
+            </div>
+            <p className="text-[11px] text-navy/50 mt-2">
+              Realne wyszukiwanie w sieci przez Claude (wymaga web search
+              włączonego dla klucza Anthropic) — zweryfikuj wyniki przed
+              wysłaniem zapytania.
+            </p>
 
-          <form onSubmit={handleSubmit} className="flex flex-col sm:flex-row gap-2">
-            <input
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="Nazwa hurtowni"
-              disabled={isBusy}
-              className="flex-1 px-3 py-2 rounded-sm border border-navy/20 bg-white text-navy text-sm"
-            />
-            <input
-              value={contact}
-              onChange={(e) => setContact(e.target.value)}
-              placeholder="E-mail lub telefon"
-              disabled={isBusy}
-              className="flex-1 px-3 py-2 rounded-sm border border-navy/20 bg-white text-navy text-sm"
-            />
-            <button
-              type="submit"
-              disabled={isBusy || !name.trim() || !contact.trim()}
-              className="btn-signal px-4 py-2 rounded-sm text-sm whitespace-nowrap"
-            >
-              {isBusy ? "Agent pracuje…" : "Wyślij zapytanie"}
-            </button>
-          </form>
+            {discoverError && (
+              <p className="text-xs text-navy/60 mt-2">{discoverError}</p>
+            )}
 
-          {error && <p className="text-red-700 text-sm mt-3">{error}</p>}
+            {discovered.length > 0 && (
+              <ul className="mt-3 space-y-2">
+                {discovered.map((c, i) => (
+                  <li
+                    key={`${c.name}-${i}`}
+                    className="flex items-center justify-between gap-2 text-sm border border-navy/10 rounded-sm px-3 py-2 bg-white"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-semibold truncate">{c.name}</p>
+                      <p className="text-xs text-navy/60 truncate">
+                        {[c.city, c.phone, c.website].filter(Boolean).join(" · ") || "brak szczegółów"}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => useDiscovered(c)}
+                      className="text-xs border border-navy/20 rounded-sm px-2 py-1 whitespace-nowrap hover:border-signal"
+                    >
+                      Użyj
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+
+          {/* --- Wysyłka zapytania (ręcznie lub wypełnione z mapowania) --- */}
+          <div>
+            <p className="text-xs uppercase text-navy/50 font-mono-data mb-2">
+              2. Wyślij zapytanie
+            </p>
+            <p className="text-xs text-navy/60 mb-3">
+              Prototyp: agent szkicuje zapytanie przez AI i{" "}
+              <strong>symuluje</strong> odpowiedź dostawcy (nie wysyła
+              prawdziwego e-maila) — tak powstaje nowa, porównywalna oferta.
+            </p>
+
+            <form onSubmit={handleSubmit} className="flex flex-col sm:flex-row gap-2">
+              <input
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="Nazwa hurtowni"
+                disabled={isBusy}
+                className="flex-1 px-3 py-2 rounded-sm border border-navy/20 bg-white text-navy text-sm"
+              />
+              <input
+                value={contact}
+                onChange={(e) => setContact(e.target.value)}
+                placeholder="E-mail lub telefon"
+                disabled={isBusy}
+                className="flex-1 px-3 py-2 rounded-sm border border-navy/20 bg-white text-navy text-sm"
+              />
+              <button
+                type="submit"
+                disabled={isBusy || !name.trim() || !contact.trim()}
+                className="btn-signal px-4 py-2 rounded-sm text-sm whitespace-nowrap"
+              >
+                {isBusy ? "Agent pracuje…" : "Wyślij zapytanie"}
+              </button>
+            </form>
+          </div>
+
+          {error && <p className="text-red-700 text-sm">{error}</p>}
 
           {stage === "drafting" && (
-            <p className="text-sm text-navy/60 mt-3 font-mono-data">
+            <p className="text-sm text-navy/60 font-mono-data">
               Agent pisze zapytanie ofertowe…
             </p>
           )}
 
           {draft && (
-            <div className="mt-3 border border-navy/15 rounded-sm p-3 bg-white/60">
+            <div className="border border-navy/15 rounded-sm p-3 bg-white/60">
               <p className="text-xs uppercase text-navy/50 font-mono-data mb-1">
                 Szkic zapytania (agent → dostawca)
               </p>
@@ -135,13 +247,13 @@ export default function OutreachPanel({
           )}
 
           {stage === "waiting" && (
-            <p className="text-sm text-navy/60 mt-3 font-mono-data">
+            <p className="text-sm text-navy/60 font-mono-data">
               Agent czeka na odpowiedź dostawcy…
             </p>
           )}
 
           {reply && (
-            <div className="mt-3 border border-signal/40 rounded-sm p-3 bg-signal/5">
+            <div className="border border-signal/40 rounded-sm p-3 bg-signal/5">
               <p className="text-xs uppercase text-signal font-mono-data mb-1">
                 Symulowana odpowiedź dostawcy
               </p>
