@@ -11,6 +11,8 @@ export interface ParsedQuery {
   fallback_used: boolean;
   /** id dopasowanego materiału w bazie, jeśli udało się dopasować. */
   matched_material_id: number | null;
+  /** Jak dopasowano materiał: "semantic" (embedding, cross-language) | "keyword" (fallback) | null. */
+  match_method: "semantic" | "keyword" | null;
 }
 
 /** Filtry i sortowanie przekazywane do /api/search. */
@@ -48,6 +50,8 @@ export interface RankedOffer {
   estimated_delivery_days: number;
   score: number;
   is_recommended: boolean;
+  /** "seed" (dane przykładowe) | "agent_outreach" (dodane przez agenta po symulowanym kontakcie). */
+  source: "seed" | "agent_outreach";
 }
 
 export interface SearchResponse {

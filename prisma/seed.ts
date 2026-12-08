@@ -8,6 +8,7 @@
  * nadpisywać danych i zamówień użytkownika przy każdym restarcie).
  */
 import { PrismaClient } from "@prisma/client";
+import { embedText, toVectorLiteral } from "../src/lib/embeddings";
 
 const prisma = new PrismaClient();
 
@@ -173,10 +174,18 @@ async function seedIfNeeded(force: boolean) {
 
   console.log("[seed] Czyszczę istniejące dane...");
   await prisma.order.deleteMany();
+  await prisma.outreachMessage.deleteMany();
   await prisma.query.deleteMany();
   await prisma.offer.deleteMany();
   await prisma.material.deleteMany();
   await prisma.supplier.deleteMany();
+
+  const hasOpenAiKey = Boolean(process.env.OPENAI_API_KEY);
+  console.log(
+    hasOpenAiKey
+      ? "[seed] OPENAI_API_KEY znaleziony — licz embeddingi materiałów (dopasowanie semantyczne)."
+      : "[seed] Brak OPENAI_API_KEY — pomijam embeddingi, zostaje dopasowanie po keywords."
+  );
 
   console.log("[seed] Tworzę materiały...");
   const materialRecords = [];
@@ -190,6 +199,18 @@ async function seedIfNeeded(force: boolean) {
       },
     });
     materialRecords.push(rec);
+
+    if (hasOpenAiKey) {
+      const embeddingInput = `${m.name}. Kategoria: ${m.category}. Słowa kluczowe: ${m.keywords}`;
+      const vector = await embedText(embeddingInput);
+      if (vector) {
+        await prisma.$executeRawUnsafe(
+          `UPDATE materials SET embedding = $1::vector WHERE id = $2`,
+          toVectorLiteral(vector),
+          rec.id
+        );
+      }
+    }
   }
 
   console.log("[seed] Tworzę hurtownie i oferty...");

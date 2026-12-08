@@ -6,6 +6,7 @@ import AgentWorkingState from "@/components/AgentWorkingState";
 import OfferCard from "@/components/OfferCard";
 import FilterSortBar from "@/components/FilterSortBar";
 import OrderModal from "@/components/OrderModal";
+import OutreachPanel from "@/components/OutreachPanel";
 import QueryHistory, { QueryHistoryItem } from "@/components/QueryHistory";
 import type {
   CountryFilter,
@@ -129,6 +130,18 @@ export default function HomePage() {
     }
   }
 
+  async function refreshResults() {
+    // Po tym, jak agent "dodał" nową ofertę przez /api/outreach — odśwież
+    // listę bez ponownego parsowania zapytania.
+    if (!parsedQuery) return;
+    try {
+      const data = await runSearchOnly(parsedQuery, query, sortBy, countryFilter);
+      setSearchResponse(data);
+    } catch {
+      // cichy fail — lista po prostu zostaje taka, jaka była
+    }
+  }
+
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     const trimmed = query.trim();
@@ -211,6 +224,18 @@ export default function HomePage() {
                     Tryb fallback (bez Claude API)
                   </span>
                 )}
+                {parsedQuery.match_method === "semantic" && (
+                  <span
+                    className="rounded-full px-2 py-0.5 text-xs border"
+                    style={{
+                      color: "#4fb0ff",
+                      borderColor: "rgba(79,176,255,.4)",
+                      backgroundColor: "rgba(79,176,255,.15)",
+                    }}
+                  >
+                    Dopasowano semantycznie (embedding)
+                  </span>
+                )}
               </div>
 
               {offers.length > 0 && (
@@ -237,6 +262,17 @@ export default function HomePage() {
                   />
                 ))}
               </div>
+
+              {searchResponse?.material_id != null && (
+                <OutreachPanel
+                  materialId={searchResponse.material_id}
+                  quantity={parsedQuery.quantity}
+                  location={parsedQuery.location}
+                  deadlineDescription={parsedQuery.deadline_description}
+                  queryId={searchResponse.query_id}
+                  onOfferCreated={refreshResults}
+                />
+              )}
             </div>
           )}
         </div>

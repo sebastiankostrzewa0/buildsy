@@ -13,8 +13,11 @@ zamówień jest w pełni działająca.
 
 - Next.js 14 (App Router) + TypeScript
 - PostgreSQL przez Prisma (Vercel Postgres / Neon / dowolny hostowany Postgres)
+  z rozszerzeniem **pgvector** (dopasowanie semantyczne materiałów)
 - Tailwind CSS
 - Anthropic SDK (Claude API) z fallbackiem po słowach kluczowych
+- OpenAI embeddings (`text-embedding-3-small`) do dopasowania materiału
+  niezależnie od języka zapytania — opcjonalne, z fallbackiem do keywords
 
 ## Uruchomienie lokalne
 
@@ -82,6 +85,32 @@ automatycznie włącza się fallback oparty o dopasowanie słów kluczowych z
 `materials.keywords`. Interfejs pokazuje wtedy plakietkę „Tryb fallback (bez
 Claude API)" przy wynikach.
 
+## Prototyp: dopasowanie semantyczne + agent outreach
+
+Dwie rzeczy dodane ponad bazowy MVP, myślane pod dalszą rozbudowę (nie
+produkcyjne):
+
+**Dopasowanie semantyczne materiałów.** `materials.embedding` (pgvector,
+`vector(1536)`) + `OPENAI_API_KEY` pozwalają dopasować zapytanie do materiału
+przez podobieństwo kosinusowe zamiast tylko `materials.keywords` — działa
+więc też dla zapytań w innym języku niż polski. Bez klucza (albo gdy seed
+zrobiono bez niego) dopasowanie wraca do keywords, tak jak zawsze. Lokalnie
+wymaga rozszerzenia `vector` w Postgresie (`apt install postgresql-16-pgvector`
+na Ubuntu/Debian; Neon/Vercel Postgres mają je wbudowane — wystarczy
+`CREATE EXTENSION vector`, co robi `prisma db push` z `extensions = [vector]`
+w schemacie).
+
+**Agent outreach (`/api/outreach`).** Punkt wyjścia pod prawdziwą
+automatyzację wysyłki zapytań do dostawców: agent (Claude) szkicuje e-mail
+RFQ, a potem **symuluje** odpowiedź dostawcy (liczby losowane wokół średniej
+ceny istniejących ofert, tekst renderowany przez Claude) i na tej podstawie
+tworzy nowego `Supplier`/`Offer` oznaczonego `source: "agent_outreach"` —
+widoczne w UI jako plakietka „Dodane przez agenta". **To nie wysyła
+prawdziwych e-maili ani SMS-ów** — nie ma jeszcze integracji z realnym
+kanałem (patrz `src/lib/outreach.ts`, `OutreachChannel` do zaimplementowania
+osobno dla e-mail/WhatsApp). Każde zapytanie i symulowana odpowiedź są
+logowane w tabeli `outreach_messages` do audytu.
+
 ## Struktura
 
 ```
@@ -106,3 +135,6 @@ src/types/               # wspólne typy TS
 - Integracja płatności
 - Panel dla hurtowni (dane wchodzą tylko przez seed)
 - Formalne migracje Prisma (`db push` wystarcza na etapie MVP)
+- Realna wysyłka zapytań do dostawców (e-mail/WhatsApp) — `/api/outreach`
+  dziś tylko symuluje odpowiedź, patrz sekcja „Prototyp" wyżej
+- Płatności/finansowanie, weryfikacja dostawców, multi-waluta/multi-region

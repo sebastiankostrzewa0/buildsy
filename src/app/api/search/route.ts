@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { matchMaterial } from "@/lib/materialMatch";
+import { resolveMaterial } from "@/lib/resolveMaterial";
 import { estimateDeliveryDays, rankOffers } from "@/lib/ranking";
 import type {
   CountryFilter,
@@ -29,7 +29,7 @@ export async function POST(req: NextRequest) {
         ? materials.find((m) => m.id === body.matched_material_id) ?? null
         : null;
     if (!material) {
-      const match = matchMaterial(materialCategory || rawQuery, materials);
+      const match = await resolveMaterial(materialCategory || rawQuery, materials);
       material = match?.material ?? null;
     }
 
@@ -74,6 +74,7 @@ export async function POST(req: NextRequest) {
       currency: o.currency,
       inStock: o.inStock,
       stockQty: o.stockQty,
+      source: o.source as "seed" | "agent_outreach",
       deliveryDays: estimateDeliveryDays(o.supplier, location),
       supplier: o.supplier,
     }));
@@ -104,6 +105,7 @@ export async function POST(req: NextRequest) {
       estimated_delivery_days: r.deliveryDays,
       score: r.score,
       is_recommended: r.isRecommended,
+      source: r.source,
     }));
 
     const response: SearchResponse = {

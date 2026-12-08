@@ -1,7 +1,7 @@
 import { db } from "./db";
 import { callClaudeParse } from "./anthropic";
 import { parseQueryFallback } from "./parseQueryFallback";
-import { matchMaterial } from "./materialMatch";
+import { resolveMaterial } from "./resolveMaterial";
 import type { ParsedQuery } from "@/types";
 
 /**
@@ -21,12 +21,13 @@ export async function parseUserQuery(rawQuery: string): Promise<ParsedQuery> {
   const parsed =
     claudeResult ?? parseQueryFallback(rawQuery, materials, suppliers);
 
-  // Dopasuj materiał z bazy — najpierw po kategorii zwróconej przez model /
-  // fallback, a jeśli nic nie znaleziono, spróbuj po całej treści zapytania.
+  // Dopasuj materiał z bazy — najpierw semantycznie (embedding, działa
+  // niezależnie od języka), potem po kategorii z modelu/fallbacku, a jeśli
+  // nic nie znaleziono, po całej treści zapytania.
   const byCategory = parsed.material_category
-    ? matchMaterial(parsed.material_category, materials)
+    ? await resolveMaterial(parsed.material_category, materials)
     : null;
-  const matched = byCategory ?? matchMaterial(rawQuery, materials);
+  const matched = byCategory ?? (await resolveMaterial(rawQuery, materials));
 
   return {
     material_category:
@@ -37,5 +38,6 @@ export async function parseUserQuery(rawQuery: string): Promise<ParsedQuery> {
     deadline_description: parsed.deadline_description,
     fallback_used: fallbackUsed,
     matched_material_id: matched?.material.id ?? null,
+    match_method: matched?.method ?? null,
   };
 }

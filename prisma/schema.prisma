@@ -2,15 +2,17 @@
 // z Vercel, np. Vercel Postgres / Neon; działa też z lokalnym Postgresem).
 
 generator client {
-  provider = "prisma-client-js"
+  provider        = "prisma-client-js"
+  previewFeatures = ["postgresqlExtensions"]
 }
 
 datasource db {
-  provider = "postgresql"
+  provider   = "postgresql"
   // Jeden connection string do wszystkiego (runtime + `prisma db push`).
   // Prostsze i mniej podatne na błędy konfiguracji niż osobny pooled/direct
   // URL — wystarczające dla ruchu na poziomie MVP.
-  url      = env("DATABASE_URL")
+  url        = env("DATABASE_URL")
+  extensions = [vector]
 }
 
 model Supplier {
@@ -22,8 +24,12 @@ model Supplier {
   avgDeliveryDaysLocal    Int      @map("avg_delivery_days_local")
   avgDeliveryDaysNational Int      @map("avg_delivery_days_national")
   reliabilityScore        Float?   @map("reliability_score")
+  // "seed" (z danych przykładowych) | "agent_outreach" (dodany przez agenta
+  // po symulowanym kontakcie — patrz OutreachMessage).
+  source                  String   @default("seed")
 
-  offers Offer[]
+  offers            Offer[]
+  outreachMessages  OutreachMessage[]
 
   @@map("suppliers")
 }
@@ -33,10 +39,17 @@ model Material {
   name     String // np. "Beton towarowy C25/30"
   category String // np. "beton", "stal", "cement", "płyty", "izolacje"
   unit     String // np. "m3", "tona", "worek", "szt", "m2"
-  keywords String // słowa kluczowe / synonimy oddzielone przecinkami
+  keywords String // słowa kluczowe / synonimy oddzielone przecinkami (fallback bez embeddingów)
 
-  offers  Offer[]
-  queries Query[]
+  // Embedding tekstu (name + category + keywords), 1536 wymiarów
+  // (OpenAI text-embedding-3-small) — do dopasowania semantycznego,
+  // niezależnego od języka zapytania. NULL, jeśli brak OPENAI_API_KEY przy
+  // seedowaniu; wtedy dopasowanie wraca do keywords.
+  embedding Unsupported("vector(1536)")?
+
+  offers            Offer[]
+  queries           Query[]
+  outreachMessages  OutreachMessage[]
 
   @@map("materials")
 }
@@ -50,6 +63,9 @@ model Offer {
   inStock      Boolean  @default(true) @map("in_stock")
   stockQty     Int?     @map("stock_qty")
   updatedAt    DateTime @default(now()) @map("updated_at")
+  // "seed" | "agent_outreach" — oferta powstała z symulowanej odpowiedzi
+  // dostawcy na zapytanie agenta, nie z danych przykładowych.
+  source       String   @default("seed")
 
   supplier Supplier @relation(fields: [supplierId], references: [id])
   material Material @relation(fields: [materialId], references: [id])
@@ -68,10 +84,34 @@ model Query {
   parsedDeadline   String?   @map("parsed_deadline")
   createdAt        DateTime  @default(now()) @map("created_at")
 
-  material Material? @relation(fields: [parsedMaterialId], references: [id])
-  orders   Order[]
+  material          Material?         @relation(fields: [parsedMaterialId], references: [id])
+  orders            Order[]
+  outreachMessages  OutreachMessage[]
 
   @@map("queries")
+}
+
+model OutreachMessage {
+  id               Int      @id @default(autoincrement())
+  materialId       Int      @map("material_id")
+  supplierId       Int?     @map("supplier_id")
+  queryId          Int?     @map("query_id")
+  channel          String   @default("email")
+  candidateName    String   @map("candidate_name")
+  candidateContact String   @map("candidate_contact")
+  draftSubject     String   @map("draft_subject")
+  draftBody        String   @map("draft_body")
+  simulatedReply   String?  @map("simulated_reply")
+  // "drafted" (wysłane/zasymulowane wysłanie) | "replied" (mamy symulowaną
+  // odpowiedź i utworzoną ofertę) | "failed"
+  status           String   @default("drafted")
+  createdAt        DateTime @default(now()) @map("created_at")
+
+  material Material  @relation(fields: [materialId], references: [id])
+  supplier Supplier? @relation(fields: [supplierId], references: [id])
+  query    Query?    @relation(fields: [queryId], references: [id])
+
+  @@map("outreach_messages")
 }
 
 model Order {

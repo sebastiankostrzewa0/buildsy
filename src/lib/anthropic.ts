@@ -77,10 +77,45 @@ export async function callClaudeParse(
   }
 }
 
-function extractJson(text: string): string {
+export function extractJson(text: string): string {
   const trimmed = text.trim();
   // Na wypadek gdyby model jednak owinął odpowiedź w ```json ... ```
   const fenceMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
   if (fenceMatch) return fenceMatch[1].trim();
   return trimmed;
+}
+
+/**
+ * Niskopoziomowy helper do innych wywołań Claude w aplikacji (poza
+ * parsowaniem zapytań) — zwraca sam tekst odpowiedzi albo `null` przy braku
+ * klucza/błędzie, żeby wywołujący mógł spaść do własnego fallbacku.
+ */
+export async function getClaudeTextResponse(params: {
+  system: string;
+  userMessage: string;
+  maxTokens?: number;
+  temperature?: number;
+}): Promise<string | null> {
+  const apiKey = process.env.ANTHROPIC_API_KEY;
+  if (!apiKey) return null;
+
+  try {
+    const client = new Anthropic({ apiKey });
+    const response = await client.messages.create({
+      model: MODEL,
+      max_tokens: params.maxTokens ?? 400,
+      temperature: params.temperature ?? 0.3,
+      system: params.system,
+      messages: [{ role: "user", content: params.userMessage }],
+    });
+    const textBlock = response.content.find((b) => b.type === "text");
+    if (!textBlock || textBlock.type !== "text") return null;
+    return textBlock.text;
+  } catch (err) {
+    console.error(
+      "[anthropic] Wywołanie Claude API nie powiodło się:",
+      err instanceof Error ? err.message : err
+    );
+    return null;
+  }
 }

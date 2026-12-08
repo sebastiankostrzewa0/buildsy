@@ -36,6 +36,18 @@ export default function OfferCard({
           <span className="text-xs font-mono-data uppercase text-navy/60">
             {offer.country} · {offer.city}, {offer.region}
           </span>
+          {offer.source === "agent_outreach" && (
+            <span
+              className="text-xs rounded-full px-2 py-0.5 border"
+              style={{
+                color: "#4fb0ff",
+                borderColor: "rgba(79,176,255,.4)",
+                backgroundColor: "rgba(79,176,255,.15)",
+              }}
+            >
+              Dodane przez agenta
+            </span>
+          )}
         </div>
         <div className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-sm">
           <span
