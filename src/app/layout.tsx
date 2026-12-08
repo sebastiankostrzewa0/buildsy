@@ -37,6 +37,12 @@ export default function RootLayout({
               >
                 Zamówienia
               </Link>
+              <Link
+                href="/agent"
+                className="text-concrete/80 hover:text-signal transition-colors"
+              >
+                Agent
+              </Link>
             </nav>
           </div>
         </header>

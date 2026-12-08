@@ -1,6 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { draftOutreachEmail, simulateSupplierReply } from "@/lib/outreach";
+import {
+  isEmailSendingConfigured,
+  isLikelyEmailAddress,
+  sendRealEmail,
+} from "@/lib/emailChannel";
 
 interface OutreachRequestBody {
   material_id: number;
@@ -9,15 +14,19 @@ interface OutreachRequestBody {
   deadline_description?: string | null;
   candidate_name: string;
   candidate_contact: string;
+  /** Opcjonalnie: id dostawcy już zmapowanego przez /api/discover-suppliers — unika duplikowania Supplier. */
+  supplier_id?: number | null;
   query_id?: number | null;
 }
 
 /**
- * "Agent wysyła zapytanie" — PROTOTYP: nie wysyła naprawdę e-maila/WhatsAppa
- * (brak integracji z realnym kanałem i realnym dostawcą w tym demie).
- * Szkicuje RFQ przez Claude, SYMULUJE odpowiedź dostawcy i na jej podstawie
- * tworzy nowego Supplier+Offer oznaczone source="agent_outreach", żeby były
- * wyraźnie odróżnialne od danych z seeda. Patrz lib/outreach.ts.
+ * "Agent wysyła zapytanie". Jeśli kontakt wygląda na e-mail I jest
+ * skonfigurowany RESEND_API_KEY/RESEND_FROM_EMAIL — wysyła REALNEGO e-maila
+ * (przez Resend) i NIE tworzy jeszcze oferty: czekamy na prawdziwą odpowiedź
+ * dostawcy, którą odbierze /api/webhooks/resend-inbound. W każdym innym
+ * wypadku (brak konfiguracji, kontakt telefoniczny, błąd wysyłki) wraca do
+ * symulacji jak dotąd — appka działa bez Resend dokładnie tak samo jak bez
+ * ANTHROPIC_API_KEY/OPENAI_API_KEY. Patrz lib/outreach.ts, lib/emailChannel.ts.
  */
 export async function POST(req: NextRequest) {
   try {
@@ -61,16 +70,10 @@ export async function POST(req: NextRequest) {
       body.query_id != null && Number.isFinite(Number(body.query_id))
         ? Number(body.query_id)
         : null;
-
-    const existingOffers = await db.offer.findMany({
-      where: { materialId },
-      select: { pricePerUnit: true, currency: true },
-    });
-    const referencePrice =
-      existingOffers.length > 0
-        ? existingOffers.reduce((sum, o) => sum + o.pricePerUnit, 0) / existingOffers.length
-        : 100;
-    const currency = existingOffers[0]?.currency ?? "PLN";
+    const existingSupplierId =
+      body.supplier_id != null && Number.isFinite(Number(body.supplier_id))
+        ? Number(body.supplier_id)
+        : null;
 
     const outreachCtx = {
       materialName: material.name,
@@ -82,23 +85,114 @@ export async function POST(req: NextRequest) {
     };
 
     const draft = await draftOutreachEmail(outreachCtx);
+
+    // Dostawca: użyj już zmapowanego (z discover-suppliers) albo stwórz nowego.
+    // Region/miasto kandydata przy ręcznym wpisie nie są znane — zakładamy
+    // lokalizację z zapytania klienta, bo to tam agent by go szukał.
+    const supplier = existingSupplierId
+      ? await db.supplier.findUnique({ where: { id: existingSupplierId } })
+      : await db.supplier.create({
+          data: {
+            name: candidateName,
+            country: "PL",
+            region: location ?? "nieznany region",
+            city: location ?? "nieznane miasto",
+            avgDeliveryDaysLocal: 3,
+            avgDeliveryDaysNational: 5,
+            source: "agent_outreach",
+            contactStatus: "new",
+          },
+        });
+
+    if (!supplier) {
+      return NextResponse.json(
+        { error: "Nie znaleziono wskazanego dostawcy (supplier_id)." },
+        { status: 404 }
+      );
+    }
+
+    // Tworzymy OutreachMessage NAJPIERW (bez wyniku), żeby mieć jego id do
+    // zbudowania adresu zwrotnego outreach+{id}@... na realną wysyłkę.
+    let outreachMessage = await db.outreachMessage.create({
+      data: {
+        materialId: material.id,
+        supplierId: supplier.id,
+        queryId,
+        channel: "email",
+        candidateName,
+        candidateContact,
+        draftSubject: draft.subject,
+        draftBody: draft.body,
+        toEmail: isLikelyEmailAddress(candidateContact) ? candidateContact : null,
+        status: "drafted",
+      },
+    });
+
+    const canAttemptRealSend =
+      isLikelyEmailAddress(candidateContact) && isEmailSendingConfigured();
+
+    if (canAttemptRealSend) {
+      const sendResult = await sendRealEmail({
+        to: candidateContact,
+        subject: draft.subject,
+        body: draft.body,
+        outreachMessageId: outreachMessage.id,
+      });
+
+      if (sendResult.ok) {
+        const now = new Date();
+        outreachMessage = await db.outreachMessage.update({
+          where: { id: outreachMessage.id },
+          data: {
+            status: "sent",
+            sentAt: now,
+            providerMessageId: sendResult.providerMessageId,
+          },
+        });
+        await db.supplier.update({
+          where: { id: supplier.id },
+          data: { contactStatus: "contacted", lastContactedAt: now },
+        });
+
+        return NextResponse.json({
+          mode: "sent",
+          outreach_message_id: outreachMessage.id,
+          draft,
+          supplier: { id: supplier.id, name: supplier.name },
+          awaiting_reply: true,
+        });
+      }
+
+      console.warn(
+        "[api/outreach] Realna wysyłka nie powiodła się, przełączam na symulację:",
+        sendResult.error
+      );
+    }
+
+    // Fallback: symulacja (brak Resend, kontakt telefoniczny, albo błąd wysyłki).
+    const existingOffers = await db.offer.findMany({
+      where: { materialId },
+      select: { pricePerUnit: true, currency: true },
+    });
+    const referencePrice =
+      existingOffers.length > 0
+        ? existingOffers.reduce((sum, o) => sum + o.pricePerUnit, 0) / existingOffers.length
+        : 100;
+    const currency = existingOffers[0]?.currency ?? "PLN";
+
     const reply = await simulateSupplierReply({
       ...outreachCtx,
       referencePrice,
       currency,
     });
 
-    // Region/miasto kandydata nie są znane (tylko nazwa + kontakt) — zakładamy
-    // lokalizację z zapytania klienta, bo to właśnie tam agent by go szukał.
-    const supplier = await db.supplier.create({
+    await db.supplier.update({
+      where: { id: supplier.id },
       data: {
-        name: candidateName,
-        country: "PL",
-        region: location ?? "nieznany region",
-        city: location ?? "nieznane miasto",
         avgDeliveryDaysLocal: reply.estimatedDeliveryDays,
         avgDeliveryDaysNational: reply.estimatedDeliveryDays + 2,
-        source: "agent_outreach",
+        contactStatus: "contacted",
+        lastContactedAt: new Date(),
       },
     });
 
@@ -114,22 +208,17 @@ export async function POST(req: NextRequest) {
       },
     });
 
-    const outreachMessage = await db.outreachMessage.create({
+    outreachMessage = await db.outreachMessage.update({
+      where: { id: outreachMessage.id },
       data: {
-        materialId: material.id,
-        supplierId: supplier.id,
-        queryId,
-        channel: "email",
-        candidateName,
-        candidateContact,
-        draftSubject: draft.subject,
-        draftBody: draft.body,
-        simulatedReply: reply.replyText,
-        status: "replied",
+        replyBody: reply.replyText,
+        isSimulated: true,
+        status: "simulated",
       },
     });
 
     return NextResponse.json({
+      mode: "simulated",
       outreach_message_id: outreachMessage.id,
       draft,
       simulated_reply: reply.replyText,

@@ -24,9 +24,14 @@ model Supplier {
   avgDeliveryDaysLocal    Int      @map("avg_delivery_days_local")
   avgDeliveryDaysNational Int      @map("avg_delivery_days_national")
   reliabilityScore        Float?   @map("reliability_score")
-  // "seed" (z danych przykładowych) | "agent_outreach" (dodany przez agenta
-  // po symulowanym kontakcie — patrz OutreachMessage).
+  // "seed" (z danych przykładowych) | "agent_discovered" (znaleziony przez
+  // web search, jeszcze nie kontaktowany) | "agent_outreach" (dodany po
+  // kontakcie agenta — patrz OutreachMessage).
   source                  String   @default("seed")
+  // "new" (zmapowany, nie kontaktowany) | "contacted" (wysłano zapytanie,
+  // czekamy) | "replied" (dostaliśmy realną odpowiedź).
+  contactStatus           String   @default("new") @map("contact_status")
+  lastContactedAt         DateTime? @map("last_contacted_at")
 
   offers            Offer[]
   outreachMessages  OutreachMessage[]
@@ -101,9 +106,19 @@ model OutreachMessage {
   candidateContact String   @map("candidate_contact")
   draftSubject     String   @map("draft_subject")
   draftBody        String   @map("draft_body")
-  simulatedReply   String?  @map("simulated_reply")
-  // "drafted" (wysłane/zasymulowane wysłanie) | "replied" (mamy symulowaną
-  // odpowiedź i utworzoną ofertę) | "failed"
+  // Treść odpowiedzi — symulowanej (isSimulated=true) albo realnej, odebranej
+  // przez webhook po prawdziwej wysyłce.
+  replyBody        String?  @map("reply_body")
+  isSimulated      Boolean  @default(true) @map("is_simulated")
+  // Prawdziwy adres e-mail, na który wysłano (gdy kontakt to e-mail i
+  // RESEND_API_KEY jest skonfigurowany) — używany do dopasowania odpowiedzi.
+  toEmail          String?  @map("to_email")
+  providerMessageId String? @map("provider_message_id")
+  sentAt           DateTime? @map("sent_at")
+  repliedAt        DateTime? @map("replied_at")
+  // "drafted" (szkic gotowy) | "sent" (realnie wysłane, czekamy) |
+  // "simulated" (brak realnej wysyłki — symulacja zakończona od razu) |
+  // "replied" (realna odpowiedź odebrana i sparsowana) | "failed"
   status           String   @default("drafted")
   createdAt        DateTime @default(now()) @map("created_at")
 

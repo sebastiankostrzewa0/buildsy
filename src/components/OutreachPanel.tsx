@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 
-type Stage = "idle" | "drafting" | "waiting" | "done" | "error";
+type Stage = "idle" | "drafting" | "waiting" | "sent_awaiting" | "done" | "error";
 type DiscoverStage = "idle" | "searching" | "done" | "error";
 
 interface DiscoveredSupplier {
@@ -11,6 +11,7 @@ interface DiscoveredSupplier {
   phone: string | null;
   website: string | null;
   sourceUrl: string | null;
+  supplierId: number;
 }
 
 export default function OutreachPanel({
@@ -33,6 +34,7 @@ export default function OutreachPanel({
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
   const [contact, setContact] = useState("");
+  const [selectedSupplierId, setSelectedSupplierId] = useState<number | null>(null);
   const [stage, setStage] = useState<Stage>("idle");
   const [draft, setDraft] = useState<{ subject: string; body: string } | null>(null);
   const [reply, setReply] = useState<string | null>(null);
@@ -75,6 +77,7 @@ export default function OutreachPanel({
   function useDiscovered(candidate: DiscoveredSupplier) {
     setName(candidate.name);
     setContact(candidate.phone || candidate.website || "");
+    setSelectedSupplierId(candidate.supplierId);
   }
 
   async function handleSubmit(e: React.FormEvent) {
@@ -97,6 +100,7 @@ export default function OutreachPanel({
           deadline_description: deadlineDescription,
           candidate_name: name.trim(),
           candidate_contact: contact.trim(),
+          supplier_id: selectedSupplierId,
           query_id: queryId,
         }),
       });
@@ -105,16 +109,24 @@ export default function OutreachPanel({
 
       setDraft(data.draft);
       // Krótkie opóźnienie, żeby było widać kolejność kroków agenta
-      // (szkic -> oczekiwanie -> odpowiedź), nie tylko błysk wyniku.
+      // (szkic -> oczekiwanie -> wynik), nie tylko błysk wyniku.
       await new Promise((r) => setTimeout(r, 500));
-      setStage("waiting");
-      await new Promise((r) => setTimeout(r, 900));
 
-      setReply(data.simulated_reply);
-      setStage("done");
+      if (data.mode === "sent") {
+        // Realna wysyłka — nie ma jeszcze żadnej odpowiedzi, bo to prawdziwy
+        // e-mail do prawdziwego dostawcy. Zobacz /agent (zestawienie).
+        setStage("sent_awaiting");
+      } else {
+        setStage("waiting");
+        await new Promise((r) => setTimeout(r, 900));
+        setReply(data.simulated_reply);
+        setStage("done");
+        onOfferCreated();
+      }
+
       setName("");
       setContact("");
-      onOfferCreated();
+      setSelectedSupplierId(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Nie udało się wysłać zapytania.");
       setStage("error");
@@ -159,7 +171,8 @@ export default function OutreachPanel({
             <p className="text-[11px] text-navy/50 mt-2">
               Realne wyszukiwanie w sieci przez Claude (wymaga web search
               włączonego dla klucza Anthropic) — zweryfikuj wyniki przed
-              wysłaniem zapytania.
+              wysłaniem zapytania. Znalezieni dostawcy zapisują się trwale do
+              bazy (zakładka „Agent").
             </p>
 
             {discoverError && (
@@ -168,9 +181,9 @@ export default function OutreachPanel({
 
             {discovered.length > 0 && (
               <ul className="mt-3 space-y-2">
-                {discovered.map((c, i) => (
+                {discovered.map((c) => (
                   <li
-                    key={`${c.name}-${i}`}
+                    key={c.supplierId}
                     className="flex items-center justify-between gap-2 text-sm border border-navy/10 rounded-sm px-3 py-2 bg-white"
                   >
                     <div className="min-w-0">
@@ -198,22 +211,30 @@ export default function OutreachPanel({
               2. Wyślij zapytanie
             </p>
             <p className="text-xs text-navy/60 mb-3">
-              Prototyp: agent szkicuje zapytanie przez AI i{" "}
-              <strong>symuluje</strong> odpowiedź dostawcy (nie wysyła
-              prawdziwego e-maila) — tak powstaje nowa, porównywalna oferta.
+              Jeśli kontakt to e-mail i agent ma skonfigurowaną realną wysyłkę
+              — wyśle prawdziwe zapytanie i poczeka na prawdziwą odpowiedź
+              (zobacz zakładkę „Agent"). W przeciwnym razie{" "}
+              <strong>symuluje</strong> odpowiedź, żeby od razu było widać
+              mechanizm.
             </p>
 
             <form onSubmit={handleSubmit} className="flex flex-col sm:flex-row gap-2">
               <input
                 value={name}
-                onChange={(e) => setName(e.target.value)}
+                onChange={(e) => {
+                  setName(e.target.value);
+                  setSelectedSupplierId(null);
+                }}
                 placeholder="Nazwa hurtowni"
                 disabled={isBusy}
                 className="flex-1 px-3 py-2 rounded-sm border border-navy/20 bg-white text-navy text-sm"
               />
               <input
                 value={contact}
-                onChange={(e) => setContact(e.target.value)}
+                onChange={(e) => {
+                  setContact(e.target.value);
+                  setSelectedSupplierId(null);
+                }}
                 placeholder="E-mail lub telefon"
                 disabled={isBusy}
                 className="flex-1 px-3 py-2 rounded-sm border border-navy/20 bg-white text-navy text-sm"
@@ -243,6 +264,26 @@ export default function OutreachPanel({
               </p>
               <p className="text-sm font-semibold">{draft.subject}</p>
               <p className="text-sm whitespace-pre-line text-navy/80 mt-1">{draft.body}</p>
+            </div>
+          )}
+
+          {stage === "sent_awaiting" && (
+            <div
+              className="border rounded-sm p-3"
+              style={{
+                borderColor: "rgba(79,176,255,.4)",
+                backgroundColor: "rgba(79,176,255,.08)",
+              }}
+            >
+              <p className="text-sm font-semibold" style={{ color: "#4fb0ff" }}>
+                Wysłano prawdziwy e-mail do dostawcy.
+              </p>
+              <p className="text-xs text-navy/60 mt-1">
+                To nie jest symulacja — agent czeka teraz na prawdziwą
+                odpowiedź. Stan zapytania sprawdzisz w zakładce „Agent", a
+                nowa oferta pojawi się tu automatycznie, gdy dostawca
+                odpowie.
+              </p>
             </div>
           )}
 

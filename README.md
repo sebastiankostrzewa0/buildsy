@@ -100,32 +100,84 @@ na Ubuntu/Debian; Neon/Vercel Postgres mają je wbudowane — wystarczy
 `CREATE EXTENSION vector`, co robi `prisma db push` z `extensions = [vector]`
 w schemacie).
 
-**Agent outreach (`/api/outreach`).** Punkt wyjścia pod prawdziwą
-automatyzację wysyłki zapytań do dostawców: agent (Claude) szkicuje e-mail
-RFQ, a potem **symuluje** odpowiedź dostawcy (liczby losowane wokół średniej
-ceny istniejących ofert, tekst renderowany przez Claude) i na tej podstawie
-tworzy nowego `Supplier`/`Offer` oznaczonego `source: "agent_outreach"` —
-widoczne w UI jako plakietka „Dodane przez agenta". **To nie wysyła
-prawdziwych e-maili ani SMS-ów** — nie ma jeszcze integracji z realnym
-kanałem (patrz `src/lib/outreach.ts`, `OutreachChannel` do zaimplementowania
-osobno dla e-mail/WhatsApp). Każde zapytanie i symulowana odpowiedź są
-logowane w tabeli `outreach_messages` do audytu.
+**Agent outreach (`/api/outreach`) — realna wysyłka z fallbackiem do
+symulacji.** Agent (Claude) szkicuje e-mail RFQ. Jeśli kontakt wygląda na
+e-mail i masz skonfigurowany Resend (zob. sekcja niżej) — wysyła
+**prawdziwego** e-maila i czeka na prawdziwą odpowiedź dostawcy (status
+`sent` w `outreach_messages`, widoczny w zakładce „Agent"); żadna oferta nie
+powstaje, dopóki odpowiedź faktycznie nie przyjdzie. Bez tej konfiguracji (albo
+gdy kontakt to telefon, albo wysyłka się nie uda) wraca do **symulacji**
+dokładnie jak wcześniej: liczby losowane wokół średniej ceny istniejących
+ofert, tekst renderowany przez Claude, od razu tworzy `Supplier`/`Offer`
+oznaczone `source: "agent_outreach"` — widoczne w UI jako plakietka „Dodane
+przez agenta". Każde zapytanie (realne i symulowane) jest logowane w tabeli
+`outreach_messages` i widoczne w zakładce „Agent" (`/agent`) — kiedy
+wysłano, jaki status, kiedy odpowiedziano.
 
 **Mapowanie dostawców (`/api/discover-suppliers`).** Przycisk „Mapuj
 hurtownie w pobliżu" w panelu agenta — szuka REALNYCH hurtowni w okolicy
 podanej lokalizacji przez wbudowane w Claude API wyszukiwanie w sieci
-(`web_search_20250305`, z `user_location` ustawionym na podane miasto).
-Wymaga: `ANTHROPIC_API_KEY` **oraz** włączonego web search dla organizacji w
-[Anthropic Console](https://console.anthropic.com) (ustawienie
-administratora — samym kluczem API się tego nie włączy). Bez tego panel
-pokazuje czytelny komunikat i pozwala dodać dostawcę ręcznie, tak jak wcześniej.
-Znalezionych kandydatów trzeba zweryfikować przed wysłaniem zapytania —
-model czasem się myli, mimo że korzysta z realnych wyników wyszukiwania.
-Koszt: ok. $10 za 1000 wyszukiwań + tokeny, więc wywoływane tylko na klik
-użytkownika, nigdy automatycznie. Nie mieliśmy w tym środowisku klucza z
-włączonym web search, więc ta ścieżka jest zweryfikowana przez
-code review i strukturę odpowiedzi API, nie przez żywe wywołanie — przy
-pierwszym realnym teście sprawdź dokładnie format błędów.
+(`web_search_20250305`, z `user_location` ustawionym na podane miasto) i od
+razu **trwale zapisuje** znalezionych do tabeli `suppliers`
+(`source: "agent_discovered"`, `contact_status: "new"`) — katalog dostawców
+rośnie z każdym mapowaniem, nie znika po odświeżeniu strony. Widoczne w
+zakładce „Agent".
+Wymaga: `ANTHROPIC_API_KEY`. Web search jest domyślnie **włączony** dla
+każdej organizacji w [Claude Console](https://platform.claude.com/settings/capabilities)
+— admin może go tam wyłączyć albo ograniczyć do wybranych domen, ale nic nie
+trzeba samemu włączać. Bez klucza panel pokazuje czytelny komunikat i
+pozwala dodać dostawcę ręcznie, tak jak wcześniej. Znalezionych kandydatów
+trzeba zweryfikować przed wysłaniem zapytania — model czasem się myli, mimo
+że korzysta z realnych wyników wyszukiwania. Koszt: ok. $10 za 1000
+wyszukiwań + tokeny, więc wywoływane tylko na klik użytkownika, nigdy
+automatycznie. Nie mieliśmy w tym środowisku klucza Anthropic, więc ta
+ścieżka jest zweryfikowana przez code review i strukturę odpowiedzi API, nie
+przez żywe wywołanie — przy pierwszym realnym teście sprawdź dokładnie
+format błędów.
+
+## Realna wysyłka i odbiór e-maili (Resend)
+
+Agent może naprawdę wysyłać zapytania ofertowe i odbierać odpowiedzi — ale to
+jedyna część appki, która wymaga Twojej własnej domeny (nie da się tego
+zrobić samym kluczem API, bo wysyłka/odbiór e-maili wymaga zweryfikowanej
+domeny z odpowiednimi rekordami DNS). **Bez tej konfiguracji agent dalej
+działa w 100%** — po prostu symuluje odpowiedź, tak jak dotąd.
+
+Krok po kroku (wszystko w [resend.com](https://resend.com), darmowy plan
+wystarcza na testy):
+
+1. **Załóż konto i dodaj domenę** — `Domains` → `Add Domain`, wpisz swoją
+   domenę (albo subdomenę, np. `mail.twoja-domena.pl`, żeby nie ryzykować
+   reputacji głównej domeny).
+2. **Dodaj rekordy DNS**, które Resend pokaże (SPF, DKIM, zwykle też DMARC) —
+   u swojego dostawcy domeny. Weryfikacja zwykle trwa od minut do ~godziny.
+3. **Włącz Resend Inbound** dla subdomeny, na którą mają przychodzić
+   odpowiedzi dostawców (może być inna niż domena nadawcza, np.
+   `reply.twoja-domena.pl`) — `Domains` → ta domena → `Receiving`, Resend
+   poda rekord MX do dodania.
+4. **Dodaj webhook** — `Webhooks` → `Add Webhook`: URL to
+   `https://twoja-appka.vercel.app/api/webhooks/resend-inbound`, event:
+   `email.received`. Resend pokaże **Signing Secret** — to idzie do
+   `RESEND_WEBHOOK_SECRET`.
+5. **Wygeneruj klucz API** — `API Keys` → `Create API Key` → `RESEND_API_KEY`.
+6. **Uzupełnij zmienne środowiskowe** (patrz `.env.example`):
+   `RESEND_API_KEY`, `RESEND_FROM_EMAIL` (adres na zweryfikowanej domenie z
+   kroku 1), `RESEND_REPLY_DOMAIN` (subdomena z kroku 3, sama nazwa domeny
+   bez `outreach+ID@`), `RESEND_WEBHOOK_SECRET` (z kroku 4).
+
+Mechanizm dopasowania odpowiedzi: każdy wysłany e-mail ma `Reply-To`
+ustawiony na `outreach+{id}@twoja-reply-domena.pl` — gdy dostawca odpowie
+(nawet w wątku, "Re: Re:"), Resend dostarczy to na webhook, który wyciąga
+`{id}` z adresu i dopasowuje bez zgadywania po temacie. Treść odpowiedzi
+parsuje Claude (`lib/parseSupplierReply.ts`) — jeśli nie znajdzie ceny,
+**nie tworzy** oferty z domysłu, tylko zapisuje surową treść do ręcznego
+przejrzenia w zakładce „Agent".
+
+Nie mieliśmy w tym środowisku gotowej domeny, więc cała ścieżka realnej
+wysyłki/odbioru jest zweryfikowana przez przegląd kodu i typy z SDK Resend
+(wersja w `package.json`), nie przez żywe wysłanie i odebranie e-maila.
+Pierwszy prawdziwy test zrób na mało istotnym adresie, zanim ruszysz z
+realnymi hurtowniami.
 
 ## Struktura
 
@@ -151,6 +203,6 @@ src/types/               # wspólne typy TS
 - Integracja płatności
 - Panel dla hurtowni (dane wchodzą tylko przez seed)
 - Formalne migracje Prisma (`db push` wystarcza na etapie MVP)
-- Realna wysyłka zapytań do dostawców (e-mail/WhatsApp) — `/api/outreach`
-  dziś tylko symuluje odpowiedź, patrz sekcja „Prototyp" wyżej
+- WhatsApp jako kanał outreach (dziś tylko e-mail przez Resend + symulacja
+  jako fallback) — patrz sekcja „Realna wysyłka i odbiór e-maili" wyżej
 - Płatności/finansowanie, weryfikacja dostawców, multi-waluta/multi-region
